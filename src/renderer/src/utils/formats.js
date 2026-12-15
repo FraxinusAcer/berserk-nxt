@@ -180,7 +180,8 @@ export function readTTS(card_data, input) {
 }
 
 export async function writeTTS(deck, options, deck_type='Констрактед', full_deck=null, sign=null, side=[]) {
-  const {path, set_path, suffix, sets, rarity, color, root_base, custom_view, deck_base, card_base, creature_types} = options;
+  const {path, set_path = {}, suffix = {}, sets, rarity, color, root_base, custom_view, deck_base, card_base, creature_types} = options;
+  const backURL = options.back_url || `${path}back.jpg`;
 
   function GUID() {
     return Math.floor(Math.random() * 0xFFFFFF).toString(16).padStart(6, '0');
@@ -235,7 +236,7 @@ export async function writeTTS(deck, options, deck_type='Констрактед'
     if (!acc[faceURL]) {
       const view = fastCopy(custom_view);
       view["FaceURL"] = faceURL;
-      view["BackURL"] = path + 'back.jpg';
+      view["BackURL"] = backURL;
       const id = getId(card);
       acc[`${Math.floor(id / 100)}`] = view;
     }
@@ -253,7 +254,7 @@ export async function writeTTS(deck, options, deck_type='Констрактед'
     if(i < side.length) card_view["Tags"].push("Side")
     const view = fastCopy(custom_view)
     view["FaceURL"] = getURL(card, set_path[card.set_id.toString()] || path)
-    view["BackURL"] = path + 'back.jpg'
+    view["BackURL"] = backURL
     card_view["CustomDeck"] = {[`${Math.floor(id / 100)}`]: view}
     i++
     return card_view

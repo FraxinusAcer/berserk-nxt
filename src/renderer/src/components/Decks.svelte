@@ -9,7 +9,7 @@
   import { popupStore, togglePopup, toggleAside, setDeckId, setSecondLevelMenu, loader, deckEditMode, filterAside, changeCardSize } from '../stores/interface.js';
   import { shortcuts } from '../utils/shortcuts.js';
 
-  import { collectColors } from '../stores/cards.js';
+  import { collectColors, deckSizeInRange, isMemorial } from '../stores/cards.js';
   import { option_set, user_decks, settings, settings_loaded } from '../stores/user_data.js';
   import { decks_driver } from '../stores/help.js';
 
@@ -199,7 +199,9 @@
               onforcedelete={() => { removeDeck(index, true) }}
               showCornerText={deck.cards.length.toString()}
               showCornerTextSmall={deck.side && deck.side.length > 0 ? "+" + deck.side.length.toString() : null}
-              showCornerColor={deck.cards.length !== 30 ? (deck.cards.length > 30 && deck.cards.length <= 50 ? '#FFBF00' : '#D93526') : null}
+              showCornerColor={isMemorial
+                ? (deckSizeInRange(deck.cards.length) ? null : '#D93526')
+                : (deck.cards.length !== 30 ? (deck.cards.length > 30 && deck.cards.length <= 50 ? '#FFBF00' : '#D93526') : null)}
               showColors={collectColors(deck.cards)} />
         </div>
         {/if}

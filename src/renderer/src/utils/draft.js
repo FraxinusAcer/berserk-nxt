@@ -1,3 +1,5 @@
+import { getMemorialRelease } from './memorial-releases.js'
+
 /*
 SELECT GROUP_CONCAT(card SEPARATOR ',') FROM (SELECT CAST(SUBSTRING(card, 1, LOCATE(' ', card) - 1) AS UNSIGNED) AS card, AVG(pick) AS avg_pick FROM `draft_picks` WHERE game = 'restart' AND `set` = 7 AND dt >= '2024-09-01' GROUP BY card ORDER BY 2 DESC) t1;
 */
@@ -158,6 +160,115 @@ function getBoosterTesting(cardsByRarityAndColor, rng) {
   return booster
 }
 
+/** @typedef {{ common: number, rare: number, maxRarity: number, simulation?: boolean }} MemorialBoosterRecipe */
+/** @typedef {{ size: number, label: string } & (
+ *   { cards: string[] } |
+ *   { common: string[], rare: string[], recipe: MemorialBoosterRecipe }
+ * )} MemorialBoosterPool */
+
+export function getLegacyMemorialBoosterPools(cards, sets) {
+  const bySet = new Map()
+  for (const card of cards) {
+    if (card.altto != null || !sets[card.set_id]) continue
+    const id = Number(card.set_id)
+    if (!bySet.has(id)) bySet.set(id, new Map())
+    bySet.get(id).set(card.id, card)
+  }
+
+  /** @type {Map<number, MemorialBoosterPool>} */
+  const pools = new Map()
+  for (const [id, entries] of bySet) {
+    const cards = [...entries.values()]
+    const recipe = getMemorialRelease(sets, id)?.booster
+    if (recipe) {
+      const common = cards.filter(card => !card.promo && card.rarity === 1).map(card => card.id)
+      const rare = cards.filter(card =>
+        !card.promo && card.rarity >= 2 && card.rarity <= recipe.maxRarity
+      ).map(card => card.id)
+      if (common.length >= recipe.common && rare.length >= recipe.rare) {
+        pools.set(id, {
+          common, rare, recipe,
+          size: recipe.common + recipe.rare,
+          label: recipe.simulation ? 'Бустер симулятора' : recipe.rare === 2 ? 'ПРО-бустер' : 'Бустер'
+        })
+        continue
+      }
+    }
+    pools.set(id, {
+      cards: cards.map(card => card.id),
+      size: Math.min(cards.length, 7),
+      label: 'Случайный набор'
+    })
+  }
+  return pools
+}
+
+// IDs are catalog IDs. The first is also the ID of the combined release.
+const memorialLimitedSetIds = [
+  [1, 2], [3, 4], [5, 6, 7], [9], [10], [12], [13], [14], [16], [18], [19], [20],
+  [21, 22], [24], [26], [28], [32], [33], [34], [35], [36], [37], [38]
+]
+const memorialProSets = new Set([21, 26, 32, 33, 34, 35, 36, 37, 38])
+const memorialOnlyProSets = new Set([35, 36, 37, 38])
+const memorialLegacySetIds = new Map(memorialLimitedSetIds.flatMap(
+  setIds => setIds.map(id => [String(id), String(setIds[0])])
+))
+
+export function getMemorialLimitedSetId(id) {
+  return memorialLegacySetIds.get(String(id)) ?? ''
+}
+
+/** @typedef {{ name: string, packs: MemorialBoosterPool[] }} MemorialLimitedRelease */
+
+/**
+ * @param {{ id: string, set_id: number, alt?: string, altto?: string | null, promo?: boolean, rarity: number }[]} cards
+ * @param {Record<string, string>} sets
+ */
+export function getMemorialLimitedReleases(cards, sets, includeRetiredReleases = false) {
+  /** @type {Map<string, MemorialLimitedRelease>} */
+  const releases = new Map()
+  // Set 41 can finish drafts started before it was removed.
+  const releaseIds = includeRetiredReleases ? [...memorialLimitedSetIds, [41]] : memorialLimitedSetIds
+  for (const setIds of releaseIds) {
+    if (!setIds.every(id => sets[id])) continue
+    const id = setIds[0]
+    const cardsInSet = new Map(cards.filter(card =>
+      setIds.includes(Number(card.set_id)) && !card.alt && card.altto == null && !card.promo
+    ).map(card => [card.id, card]))
+    const eligible = [...cardsInSet.values()]
+    const common = eligible.filter(card => card.rarity === 1).map(card => card.id)
+    const maxRarity = id >= 33 ? 5 : 4
+    const rare = eligible.filter(card => card.rarity >= 2 && card.rarity <= maxRarity).map(card => card.id)
+    const sizes = memorialOnlyProSets.has(id) ? [12] : memorialProSets.has(id) ? [7, 12] : [7]
+    /** @type {MemorialBoosterPool[]} */
+    const packs = []
+    for (const size of sizes) {
+      const recipe = { common: size === 12 ? 10 : 6, rare: size === 12 ? 2 : 1, maxRarity }
+      if (common.length >= recipe.common && rare.length >= recipe.rare) {
+        const label = id === 41 ? 'Бустер симулятора' : size === 12 ? 'ПРО-бустер' : 'Бустер'
+        packs.push({ common, rare, recipe, size, label })
+      }
+    }
+    const name = id === 21 ? `${sets[id]} + допсет` : setIds.map(id => sets[id]).join(' + ')
+    releases.set(String(id), { name, packs })
+  }
+  return releases
+}
+
+/** @param {MemorialLimitedRelease | undefined} release */
+export function getMemorialLimitedPack(release, size) {
+  return release?.packs.find(pack => pack.size === Number(size)) ?? release?.packs[0]
+}
+
+export function getMemorialBooster(pool, rng = Math.random) {
+  if (!pool.recipe) return shuffleArray([...pool.cards], rng).slice(0, pool.size)
+  const { common, rare, recipe } = pool
+  return [
+    ...shuffleArray([...rare], rng).slice(0, recipe.rare),
+    ...shuffleArray([...common], rng).slice(0, recipe.common)
+  ]
+}
+
 export function getBooster(cards, set_id, rng=Math.random, testing_mode=false) {
   const cardsByRarityAndColor = prepareCardsByRarityAndColor(cards, set_id);
   if(testing_mode && set_id >= 1000) return getBoosterTesting(cardsByRarityAndColor, rng)
@@ -263,4 +374,22 @@ export function formatCurrentDate() {
   const month = String(now.getMonth() + 1).padStart(2, '0');
   const day = String(now.getDate()).padStart(2, '0');
   return `${day}-${month}-${year}`;
+}
+
+export function chooseRainbowDraftPacks(releases, first, last, size, rounds, random = Math.random) {
+  const keys = [...releases.keys()]
+  const from = first ? keys.indexOf(first) : 0
+  const to = last ? keys.indexOf(last) : keys.length - 1
+  if (from < 0 || to < from || ![7, 12].includes(size) || !Number.isInteger(rounds) || rounds < 1 || rounds > 6) return []
+  const candidates = keys.slice(from, to + 1)
+    .filter(id => releases.get(id)?.packs.some(pack => pack.size === size))
+  if (!candidates.length) return []
+
+  const selected = []
+  let pool = []
+  while (selected.length < rounds) {
+    if (!pool.length) pool = [...candidates]
+    selected.push(pool.splice(Math.floor(random() * pool.length), 1)[0])
+  }
+  return selected.sort((a, b) => keys.indexOf(a) - keys.indexOf(b)).map(id => ({ id, size }))
 }

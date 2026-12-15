@@ -15,13 +15,16 @@
   import DropZone from './components/includes/DropZone.svelte'
   //import Promo from './components/includes/Promo.svelte'
   import About from './components/includes/About.svelte'
+  import MemorialGlossary from './components/includes/MemorialGlossary.svelte'
   import Settings from './components/includes/Settings.svelte'
   import PrintDeckList from './components/includes/PrintDeckList.svelte'
-  import { groupCards, byId } from './stores/cards.js';
+  import { groupCards, byId, isMemorial } from './stores/cards.js';
   import { toggleAside, secondLevelMenu, toggleStats, toggleMainMenu, showMainMenu, setDeckId, currentDeck, deckEditMode, loader, awaiter, toggleAbout, toggleSettings, togglePrintDeckList } from './stores/interface.js';
   import { shortcuts } from './utils/shortcuts.js';
   import { takeScreenshot } from './utils/ux.js'
   import { user_decks } from './stores/user_data.js';
+
+  let glossaryOpen = false
 
   const routes = {
     "/": Collection,
@@ -147,6 +150,9 @@
       <ul>
         <li><button class="a" use:shortcuts on:action:primary={toggleSettings}>Настройки</button></li>
         <li><button class="a" use:shortcuts on:action:primary={() => { window.electron.ipcRenderer.send('start-tour') }}>Короткая справка</button></li>
+        {#if isMemorial}
+          <li><button class="a" use:shortcuts on:action:primary={() => { glossaryOpen = true }}>Глоссарий</button></li>
+        {/if}
         <li><button class="a" use:shortcuts on:action:primary={toggleAbout}>О программе</button></li>
       </ul>
     </li>
@@ -173,6 +179,7 @@
   <Router {routes} />
 </main>
 
+{#if glossaryOpen}<MemorialGlossary on:close={() => { glossaryOpen = false }} />{/if}
 <About />
 <Settings />
 

@@ -370,6 +370,17 @@ main > aside.right .decklist .bg-32 .card_name{
   text-shadow: 1px 0 0 #333C4E;
 }
 
+main > aside.right .decklist .bg-64 .card_name {
+  background-image: linear-gradient(90deg, #a75330, #bd7853);
+  color: #fff4e8;
+  text-shadow: 1px 0 0 #333c4e;
+}
+
+main > aside.right .decklist .bg-multicolor .card_name {
+  color: #fff4e8;
+  text-shadow: 1px 0 0 #333c4e;
+}
+
 main > aside.right .decklist .side-light-orb {
   margin: 15px 20px 0;
 
@@ -504,6 +515,25 @@ main .content .deck_stats .color {
 .card-grid .card__rotator .deck-colors .color.color-8, main .deck_stats .color.color-8, .deck-charts-layout .color.color-8 { background-image: url(./img/ico/color-8.png); }
 .card-grid .card__rotator .deck-colors .color.color-16, main .deck_stats .color.color-16, .deck-charts-layout .color.color-16 { background-image: url(./img/ico/color-16.png); }
 .card-grid .card__rotator .deck-colors .color.color-32, main .deck_stats .color.color-32, .deck-charts-layout .color.color-32 { background-image: url(./img/ico/color-32.png); }
+
+.card-grid .card__rotator .deck-colors .color.color-64,
+main .deck_stats .color.color-64,
+.deck-charts-layout .color.color-64 {
+  position: relative;
+  background-image: url(./img/ico/color-1.png);
+}
+
+.card-grid .card__rotator .deck-colors .color.color-64::before,
+main .deck_stats .color.color-64::before,
+.deck-charts-layout .color.color-64::before {
+  content: '';
+  position: absolute;
+  inset: 0;
+  pointer-events: none;
+  background: url(./img/ico/color-64.png) center / 120% 120% no-repeat;
+  // Share the original rim with the other elements. The mask replaces its center.
+  mask-image: radial-gradient(circle closest-side, #000 78%, transparent 83%);
+}
 
 .card-grid .card__rotator .deck-colors .color + .color,
 main .deck_stats .color + .color{
@@ -1978,6 +2008,7 @@ section.card-grid h3{
 .deck-charts-layout .bg-8 { --color: rgba(77 89 83 / 75%); }
 .deck-charts-layout .bg-16 { --color: rgba(113 111 126 / 75%); }
 .deck-charts-layout .bg-32 { --color: rgba(113 88 76 / 75%); }
+.deck-charts-layout .bg-64 { --color: rgba(189 100 59 / 75%); }
 
 /* Адаптив под <800px: перенос */
 @media (max-width: 800px) {

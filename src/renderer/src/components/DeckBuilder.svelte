@@ -2,7 +2,7 @@
   import { onMount } from 'svelte';
   import { navigate } from "@jamen/svelte-router";
 
-  import { sortable, arrange } from '../utils/sortable.js';
+  import { sortable } from '../utils/sortable.js';
 
   import { popupStore, togglePopup, toggleAside, currentDeck, toggleFullDeck, setSecondLevelMenu, deckEditMode, loader } from '../stores/interface.js';
   import { shortcuts } from '../utils/shortcuts.js';
@@ -12,7 +12,7 @@
 
   import { option_set, user_decks, filteredSortedCards } from '../stores/user_data.js';
   import { deckbuilder_driver } from '../stores/help.js';
-  import { byId, groupCards, totalCardCount, ungroupCards, statistics, collectColors, countOfType } from '../stores/cards.js';
+  import { byId, groupCards, deckCopyCounts, deckCopyKey, deckCopyLimit, ungroupCards, statistics, collectColors, countOfType, cardColorClass, cardColorGradient, exceedsDeckCopyLimit, deckSizeInRange, isMemorialLimitedDeck, isMemorial } from '../stores/cards.js';
 
   import Card from './includes/Card.svelte'
   import Filter from './includes/Filter.svelte'
@@ -42,7 +42,7 @@
   onMount(() => {
     if(deck_id === null) return navigate('/app/decks')
     document.getElementById('app').style.setProperty('--side-stats-height', '12em')
-    toggleAside((!show_full || !deck_id) && window.innerWidth > 820 && window.innerWidth > window.innerHeight);
+    toggleAside(window.innerWidth > 820 && window.innerWidth > window.innerHeight);
     const startTour = (_event) => { deckbuilder_driver().drive() };
     window.electron.ipcRenderer.on('start-tour', startTour);
 
@@ -67,6 +67,7 @@
       if(action === 'add-side') $user_decks['decks'][deck_id].side.pop()
       if(action === 'rem-side') $user_decks['decks'][deck_id].side.splice(position, 0, item)
       if(action === 'mov') $user_decks['decks'][deck_id].cards = item;
+      if(action === 'transfer') Object.assign($user_decks['decks'][deck_id], item)
       return {...$user_decks, decks: $user_decks['decks']};
     });
   }
@@ -149,7 +150,24 @@
     })
   }
 
+  function transferCard(id, from) {
+    user_decks.update(state => {
+      const current = state.decks[deck_id]
+      const index = current?.[from]?.indexOf(id) ?? -1
+      if (index < 0) return state
+      const to = from === 'cards' ? 'side' : 'cards'
+      undo.push(['transfer', deck_id, null, { cards: current.cards, side: current.side }])
+      const updated = {
+        ...current,
+        [from]: current[from].filter((_, position) => position !== index),
+        [to]: [...(current[to] ?? []), id]
+      }
+      return { ...state, decks: state.decks.map((item, position) => position === deck_id ? updated : item) }
+    })
+  }
+
   function onDeckUpdate(drag_index, index) {
+    if (limitedDeck && detailIds.size < new Set([...userDeck, ...userSide]).size) return
     user_decks.update(($user_decks) => {
       let new_decks = $user_decks['decks']
       undo.push(["mov", deck_id, null, new_decks[deck_id].cards])
@@ -220,7 +238,7 @@
   $: grouppedSide = groupCards($user_decks['decks'][deck_id]?.side || [], order)
 
   let cardsCount
-  $: cardsCount = totalCardCount([$user_decks['decks'][deck_id]?.cards || [], $user_decks['decks'][deck_id]?.side || []])
+  $: cardsCount = deckCopyCounts([$user_decks['decks'][deck_id]?.cards || [], $user_decks['decks'][deck_id]?.side || []])
 
   let userDeck
   $: userDeck = $user_decks['decks'][deck_id] ? $user_decks['decks'][deck_id].cards : []
@@ -229,10 +247,18 @@
   $: userSide = $user_decks['decks'][deck_id]?.side || []
 
   let show_side = false
+  let detailFilterOpen = false
+  let detailCards = []
+  $: limitedDeck = isMemorialLimitedDeck($user_decks['decks'][deck_id])
+  $: detailPool = [...userDeck, ...userSide]
+  $: detailIds = new Set(detailCards.map(card => card.id))
 </script>
 
 {#if true}
 {@const { tcount, elite, uniq, lc, life, mc, move, ac, atk, icons } = statistics((!show_full || deck_id === null) ? $filteredSortedCards : byId($user_decks['decks'][deck_id].cards))}
+{#if limitedDeck && show_full}
+  <Filter options_name="limited_filters" pool={detailPool} bind:showPanel={detailFilterOpen} bind:matches={detailCards} />
+{/if}
 <Filter noSide={show_full && deck_id !== null} options_name={options_name} noColumns={show_full}
     currentDeck={$user_decks['decks'][deck_id]?.cards} currentDeckName={deckName}>
   {#if !show_full}
@@ -307,16 +333,21 @@
         {/if}
         {#each grouppedCards as [card, count]}
         {#if card}
-         <div data-cardid={card.id} class={`card_line bg-${card.color} rarity-${card.rarity}`} use:shortcuts={{keyboard: true}}
+              {@const copies = cardsCount.get(deckCopyKey(card))}
+              {@const tooMany = !limitedDeck && exceedsDeckCopyLimit(card, copies)}
+         <div data-cardid={card.id} class={`card_line ${cardColorClass(card)} rarity-${card.rarity}`} use:shortcuts={{keyboard: true}}
               on:action:minus={() => addOne(deck_id, card.altto || card.id)} on:action:primary={() => removeOne(deck_id, card.altto || card.id)}
               on:action:preview={() => togglePopup(card, grouppedCards.map(group => group[0].id))}
               on:action:altplus={() => { removeOne(deck_id, card.altto || card.id); addOneSide(deck_id, card.altto || card.id) }}
               on:action:altminus={() => { addOne(deck_id, card.altto || card.id); removeOneSide(deck_id, card.altto || card.id) }}
          >
             <span class="count">
-              {#if count > 1}x<b style={(!card.horde && cardsCount[card.id] > 3) || (card.horde && cardsCount[card.id] > 6) ? "color: #D93526" : "color: #E0E3E7"}>{count}</b>{/if}
+              {#if count > 1 || tooMany}x<b
+                style:color={tooMany ? '#D93526' : '#E0E3E7'}
+                title={tooMany ? `Всего: ${copies}. Допустимо: ${deckCopyLimit(card)}` : undefined}
+              >{count}</b>{/if}
             </span>
-            <span class="card_name" style={card?.ban ? "text-decoration: line-through" : ""}>{card?.name}</span>
+            <span class="card_name" style:background-image={cardColorGradient(card)} style:text-decoration={card?.ban ? "line-through" : undefined}>{card?.name}</span>
             <span class="cost" class:elite={card?.elite} class:uniq={card?.uniq}>
               {card?.cost}
             </span>
@@ -343,16 +374,21 @@
         <div style="">
         {#each grouppedSide as [card, count]}
           {#if card}
-           <div data-cardid={card.id} class={`card_line bg-${card.color} rarity-${card.rarity}`} use:shortcuts={{keyboard: true}}
+                {@const copies = cardsCount.get(deckCopyKey(card))}
+              {@const tooMany = !limitedDeck && exceedsDeckCopyLimit(card, copies)}
+           <div data-cardid={card.id} class={`card_line ${cardColorClass(card)} rarity-${card.rarity}`} use:shortcuts={{keyboard: true}}
                 on:action:minus={() => addOneSide(deck_id, card.altto || card.id)} on:action:primary={() => removeOneSide(deck_id, card.altto || card.id)}
                 on:action:preview={() => togglePopup(card, grouppedCards.map(group => group[0].id))}
                 on:action:altplus={() => { addOne(deck_id, card.altto || card.id); removeOneSide(deck_id, card.altto || card.id) }}
                 on:action:altminus={() => { removeOne(deck_id, card.altto || card.id); addOneSide(deck_id, card.altto || card.id) }}
            >
               <span class="count">
-                {#if count > 1}x<b style={(!card.horde && cardsCount[card.id] > 3) || (card.horde && cardsCount[card.id] > 6) ? "color: #D93526" : "color: #E0E3E7"}>{count}</b>{/if}
+              {#if count > 1 || tooMany}x<b
+                style:color={tooMany ? '#D93526' : '#E0E3E7'}
+                title={tooMany ? `Всего: ${copies}. Допустимо: ${deckCopyLimit(card)}` : undefined}
+              >{count}</b>{/if}
               </span>
-              <span class="card_name" style={card?.ban ? "text-decoration: line-through" : ""}>{card?.name}</span>
+              <span class="card_name" style:background-image={cardColorGradient(card)} style:text-decoration={card?.ban ? "line-through" : undefined}>{card?.name}</span>
               <span class="cost" class:elite={card?.elite} class:uniq={card?.uniq}>
                 {card?.cost}
               </span>
@@ -377,7 +413,7 @@
         <span class="elite-gold">{countOfType(userDeck, 'elite', true)}</span>
         <span class="elite-silver">{countOfType(userDeck, 'elite', false)}</span>
       </span>
-      <h4><span style={userDeck.length != 30 ? "color: #D93526" : ""}>{userDeck.length}</span> / 30{#if userSide.length > 0}<span style={userSide.length > 10 ? "color: #D93526; font-size: 70%; margin-left: 3px" : "font-size: 70%; margin-left: 3px"}>+{userSide.length}</span>{/if}</h4>
+      <h4><span style={!deckSizeInRange(userDeck.length) ? "color: #D93526" : ""}>{userDeck.length}</span> / {isMemorial ? '30–50' : '30'}{#if userSide.length > 0}<span style={userSide.length > 10 ? "color: #D93526; font-size: 70%; margin-left: 3px" : "font-size: 70%; margin-left: 3px"}>+{userSide.length}</span>{/if}</h4>
     </div>
     <button class="outline low-profile-hidden driver-deckbuilder-deal" style="width: 100%; margin-top: 10px;" use:shortcuts on:action:primary={() => { navigate('/app/deal/'); }}>Раздать колоду</button>
     <div style="display: flex; justify-content: space-between; width: 100%; margin-top: 10px;">
@@ -423,12 +459,21 @@
 
   {#if $user_decks['decks'][deck_id]}
     {@const deckGroupped = groupCards(userDeck, show_full ? 'asis' : order)}
+    {#if show_full}
+      {#if limitedDeck}
+        <button type="button" class="outline" aria-expanded={detailFilterOpen} on:click={() => detailFilterOpen = !detailFilterOpen}>Фильтры</button>
+      {/if}
+      <label class="deck-zoom">
+        Размер карт
+        <input type="range" min="80" max="300" step="10" bind:value={$options.deckSize} />
+      </label>
+    {/if}
     {#key deckGroupped}
     <div style:display={ show_full ? '' : 'none' }>
       <section id="deck-view" class="card-grid top-text-visible" style={`--card-min-size: ${$options.deckSize}px`}
-           use:arrange use:shortcuts={{keyboard: true}} on:action:number={setCount} on:action:zoomin={() => incSize('deckSize') } on:action:zoomout={() => decSize('deckSize')}>
+           use:shortcuts={{keyboard: true}} on:action:number={setCount} on:action:zoomin={() => incSize('deckSize') } on:action:zoomout={() => decSize('deckSize')}>
         {#each deckGroupped as [card, count]}
-          {#if card}
+          {#if card && (!limitedDeck || !show_full || detailIds.has(card.id))}
           <div use:sortable={{update: onDeckUpdate}}>
             <Card card={card}
               onpreview={togglePopup}
@@ -442,10 +487,31 @@
               showTopText={Array.from({length: Math.min(count, 4)}, (_, i) => probability(userDeck.length, count, i+1)).join(" / ")}
               card_list={deckGroupped.map(group => group[0]?.id)}
             />
+            {#if limitedDeck}
+              <button type="button" class="outline limited-transfer" on:click={() => transferCard(card.id, 'cards')}>В сайд</button>
+            {/if}
            </div>
           {/if}
         {/each}
-        {#if grouppedSide.length > 0}
+        {#if limitedDeck}
+          <section class="limited-side" aria-label="Сайд">
+            <h3>Сайд · {userSide.length}</h3>
+            {#each grouppedSide as [card, count]}
+              {#if card && (!show_full || detailIds.has(card.id))}
+                <div data-cardid={card.id} class="limited-side-row">
+                  <button type="button" class="a" on:click={() => togglePopup(card, grouppedSide.map(([entry]) => entry?.id).filter(Boolean))}>{card.name}</button>
+                  <span>{count} шт.</span>
+                  <button type="button" class="outline" on:click={() => transferCard(card.id, 'side')}>В колоду</button>
+                </div>
+              {/if}
+            {:else}
+              <p>Сайд пуст.</p>
+            {/each}
+            {#if show_full && grouppedSide.length && !grouppedSide.some(([card]) => detailIds.has(card?.id))}
+              <p>По этим фильтрам карт нет.</p>
+            {/if}
+          </section>
+        {:else if grouppedSide.length > 0}
           <div class="side" style="grid-column: 1/-1; max-height: 40px"><hr></div>
           {#each grouppedSide as [card, count]}
           <div class="side sortable">
@@ -482,3 +548,42 @@
 {/if}
 
 <Popup type="deck" />
+
+<style>
+  #deck-view {
+    height: auto;
+    grid-auto-rows: max-content;
+    gap: max(.7vw, .75rem);
+  }
+
+  #deck-view :global(.top-text) {
+    overflow-wrap: anywhere;
+  }
+
+  .limited-side { grid-column: 1 / -1; }
+  .limited-side-row {
+    display: grid;
+    grid-template-columns: minmax(0, 1fr) max-content max-content;
+    align-items: center;
+    gap: .6rem;
+    padding: .3rem 0;
+    border-bottom: 1px solid var(--pico-muted-border-color);
+  }
+  .limited-side-row .a { text-align: left; }
+  .limited-side-row button { margin: 0; }
+  .limited-transfer { width: 100%; margin-top: .3rem; }
+
+
+  .deck-zoom {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    gap: 0.4rem 0.75rem;
+    margin-bottom: 0.75rem;
+  }
+
+  .deck-zoom input {
+    width: min(100%, 16rem);
+    margin: 0;
+  }
+</style>

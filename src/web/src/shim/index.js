@@ -129,7 +129,7 @@ const stores = {
     defaults: {featured: {"": []}},
   }),
   'decks':  new Store({
-    name: 'user_decks',
+    name: 'user_decks_memorial',
     defaults: {decks: {decks: []}},
     migrations: {
       '0.4.0': (store) => store.clear(),

@@ -18,9 +18,9 @@
   >
   <article id="about">
     <div>
-      <h3>ККИ Берсерк Nxt (<button class="a" on:click={() => { click = true; navigator.clipboard.writeText($draft.user_uuid) }}>v{ window.electron.ipcRenderer.sendSync('get-version') }</button>)</h3>
+      <h3>ККИ Берсерк Memorial (<button class="a" on:click={() => { click = true; navigator.clipboard.writeText($draft.user_uuid) }}>v{ window.electron.ipcRenderer.sendSync('get-version') }</button>)</h3>
 
-      <p>ККИ Берсерк Nxt — это универсальный инструмент для работы с&nbsp;коллекцией, сбора колод, обучения и&nbsp;симуляции драфта или силеда. Приложение значительно упрощает подготовку к&nbsp;турнирам, тренировки и&nbsp;тестирование колод.</p>
+      <p>ККИ Берсерк Memorial — это универсальный инструмент для работы с&nbsp;коллекцией, сбора колод, обучения и&nbsp;симуляции драфта или силеда. Приложение значительно упрощает подготовку к&nbsp;турнирам, тренировки и&nbsp;тестирование колод.</p>
       <p>Страница приложения: <a href="https://berserk-nxt.ru?ref=about" target="_black" on:click={() => { click = true }}>berserk-nxt.ru</a></p>
       <p>Разработчик: <a href="mailto:scsiboy@gmail.com" on:click={() => { click = true }}>Игорь «SkAZi» Потапов</a></p>
 
