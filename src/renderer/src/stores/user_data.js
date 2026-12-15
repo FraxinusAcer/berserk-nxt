@@ -1,4 +1,6 @@
 import { writable } from 'svelte/store';
+import { isMemorial } from './cards.js';
+import { migrateMemorialFilters } from '../utils/memorial-filter-options.mjs';
 import { default_collection_options, default_deckbuilding_options, default_draft_options, default_deal_options, default_other_options} from './defaults.js';
 
 export const settings_loaded = writable({});
@@ -19,7 +21,9 @@ function createElectronStore(key, loaded_keys) {
   set(value)
   if(key == 'settings'){
     loaded_keys.map((options_key)=> {
-      option_set[options_key].set(value[options_key])
+      const options = value[options_key];
+      const migrate = isMemorial && (options_key === 'collection_options' || options_key === 'deckbuilding_options');
+      option_set[options_key].set(migrate ? migrateMemorialFilters(options) : options)
     })
   }
 

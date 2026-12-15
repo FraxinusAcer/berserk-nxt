@@ -1,7 +1,7 @@
 {
   "name": "bersency-next",
   "version": "7.1.6",
-  "description": "ККИ Берсерк Nxt",
+  "description": "ККИ Берсерк Memorial",
   "main": "./out/main/index.js",
   "author": "Игорь «SkAZi» Потапов",
   "homepage": "https://berserk-nxt.ru/",
@@ -16,7 +16,6 @@
     "dev": "electron-vite dev",
     "web:dev": "vite dev --config vite.config.web.mjs",
     "build": "npm run typecheck && electron-vite build",
-    "postinstall": "electron-builder install-app-deps",
     "build:ai": "cd ai && make",
     "build:unpack": "npm run build && electron-builder --dir",
     "web:build": "vite build --config vite.config.web.mjs --emptyOutDir && node scripts/shrink-images.mjs",

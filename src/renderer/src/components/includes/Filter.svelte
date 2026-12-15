@@ -1,16 +1,24 @@
 <script>
+  import { activeAttackTypes, attackTypes, memorialProperties, matchesCardAttacks, matchesMemorialConditions, matchesMemorialProperties } from '../../utils/card-rule-filters.mjs'
+  import { paymentOptions, protectionGroups } from '../../utils/memorial-filter-options.mjs'
+  import { orderMemorialReleases } from '../../utils/memorial-releases.js'
   import { onMount } from 'svelte';
-  import { get } from 'svelte/store';
+  import { get, writable } from 'svelte/store';
   import { slide } from 'svelte/transition';
   import { quintOut } from 'svelte/easing';
   import { shortcuts } from '../../utils/shortcuts.js';
 
-  import { byId, cardsStore, orders, sets, rarities, colors, eliteness, creature_types, collection_counts, classes, costs, moves, lifes, offitial_alternatives, min_hits, mid_hits, max_hits, icons, sets_rotated } from '../../stores/cards.js';
+  import { byId, cardsStore, orders, sets, rarities, colors, eliteness, creature_types, collection_counts, classes, costs, moves, lifes, offitial_alternatives, min_hits, mid_hits, max_hits, icons, sets_rotated, cardColorMatches, cardClassMatches, cardMovement, cardHealth, isMemorial } from '../../stores/cards.js';
   import { filterAside, showStats, popupStore } from '../../stores/interface.js';
   import { default_settings } from '../../stores/defaults.js';
   import { user_cards, user_decks, settings, featured, option_set, settings_loaded, filteredSortedCards } from '../../stores/user_data.js';
   import { karapet_score, motd_order } from '../../utils/draft.js';
   import { tokenizer } from '../../utils/stemmer.js'
+
+  const propertyCollator = new Intl.Collator('ru', { sensitivity: 'base' })
+  const propertyEntries = isMemorial
+    ? Object.entries(memorialProperties).sort(([, a], [, b]) => propertyCollator.compare(a, b))
+    : Object.entries(icons)
 
   export let options_name = '';
   export let noSide = false
@@ -18,12 +26,19 @@
   export let currentDeck = []
   export let currentDeckName = "Неизвестный пул"
 
-  let options = option_set[options_name]
+  export let pool = []
+  export let matches = []
+  export let showPanel = false
+
+  const scoped = options_name === 'limited_filters'
+  const defaults = scoped ? default_settings.collection_options : default_settings[options_name]
+  let options = scoped ? writable({ ...defaults }) : option_set[options_name]
   let other_options = option_set['other_options']
 
   let searchQuery = ''
 
   onMount(() => {
+    if (scoped) return undefined
     const refreshListener = (_event, new_data, new_featured, new_decks) => {
       if(new_data !== null) user_cards.set(new_data)
       if(new_featured) featured.set(new_featured)
@@ -37,7 +52,7 @@
   });
 
   options.subscribe($options => {
-    if($settings_loaded['settings'])
+    if(!scoped && $settings_loaded['settings'])
       settings.update($settings => {
         return { ...$settings, [options_name]: $options };
       });
@@ -65,28 +80,31 @@
      const updatedOptions = { ...$options };
 
      if (checked) {
-       const newSet = new Set(updatedOptions[type]);
+       const newSet = new Set(type === 'attackTypes' ? activeAttackTypes($options) : updatedOptions[type] ?? []);
        newSet.add(value);
        updatedOptions[type] = [...newSet];
      } else {
-       const rem = new Set(updatedOptions[type]);
+       const rem = new Set(type === 'attackTypes' ? activeAttackTypes($options) : updatedOptions[type] ?? []);
        rem.delete(value);
+       if (type === 'classes' && value === '') rem.delete(classes['']);
        updatedOptions[type] = [...rem];
      }
      return updatedOptions;
    });
  }
 
-  function resetFilters(_event){
-    let setsOptions = []
-    if(options_name === 'deckbuilding_options'){
-      setsOptions = Object.keys(sets).filter(x => !sets_rotated.includes(x))
-    }
-    options.set({...default_settings[options_name],
+  function resetFilters() {
+    const deckbuilding = options_name === 'deckbuilding_options'
+    options.set({...defaults,
       cardSize: $options.cardSize,
       dimAbsent: $options.dimAbsent,
       showCount: $options.showCount,
-      sets: setsOptions
+      ...(deckbuilding && {
+        deckSize: $options.deckSize ?? defaults.deckSize,
+        sets: Array.isArray(sets_rotated)
+          ? Object.keys(sets).filter(set => !sets_rotated.includes(set))
+          : defaults.sets
+      })
     })
   }
 
@@ -110,21 +128,29 @@
   }
 
 
+  function normalizeSearchText(text) {
+    return text.toLowerCase().replace(/ё/g, 'е').trim().replace(/\s+/g, ' ')
+  }
+
   $: {
-    let tokens = tokenizer($options.searchQuery)
-    let pool = $options.useCardPool ? byId(subtractArrays($options.cardPool, currentDeck)) : cardsStore
-    filteredSortedCards.set(
-      pool.map(card => {
+    const query = normalizeSearchText($options.searchQuery ?? '')
+    const searchTokens = tokenizer(query).join(' ')
+    const candidates = scoped ? byId(pool).filter(Boolean)
+      : $options.useCardPool ? byId(subtractArrays($options.cardPool, currentDeck)) : cardsStore
+    const result = candidates.map(card => {
         card.user_count = $user_cards[card.id] ? ($user_cards[card.id].count[""] || 0) : 0
         card.user_total_count = (card.alts || []).reduce((acc, alt) => acc + ($user_cards[card.id + alt] ? ($user_cards[card.id + alt].count[""] || 0) : 0), card.user_count)
         card.user_price = ($user_cards[card.id] && $user_cards[card.id].costs) ? ($user_cards[card.id].costs[""] || 0) : 0
         return card
       })
       .filter(card => {
-        const filter_base_result = ($options.searchQuery === ''
-              || card.number.toString() === $options.searchQuery?.toLowerCase()
-              || card.tokens.includes(' ' + tokens.join(' '))
-            )
+        const cardTokens = card.tokens ?? ''
+        const matchesSearch = query === ''
+            || card.number.toString() === query
+            || normalizeSearchText(card.name ?? '').includes(query)
+            || (searchTokens !== '' && (cardTokens.startsWith(searchTokens) || cardTokens.includes(' ' + searchTokens)))
+
+        const filter_base_result = matchesSearch
             && (!$options.featuredOnly || $featured[''].includes(card.id))
             && (!$options.onlyWithCost || card.user_price > 0)
             && ((!$options.showSelected || card.user_count > 0) || ($options.onlyBase && card.user_total_count > 0))
@@ -135,23 +161,25 @@
             )
             && ($options.sets.length == 0 || $options.sets.includes(card.set_id.toString()))
 
-        const filter_result = ($options.eliteness.length == 0 || $options.eliteness.includes(card.elite ? '1' : '0'))
+        const filter_result = matchesCardAttacks(card, $options)
+            && (!isMemorial || matchesMemorialConditions(card, $options))
+            && ($options.eliteness.length == 0 || $options.eliteness.includes(card.elite ? '1' : '0'))
             && ($options.rarities.length == 0 || $options.rarities.includes(card.rarity.toString()))
-            && ($options.colors.length == 0 || $options.colors.includes(card.color.toString()))
+            && cardColorMatches(card, $options.colors)
             && ($options.creature_types.length == 0 || $options.creature_types.includes(card.type.toString()))
             && ($options.collection_alts.length == 0 || $options.collection_alts.includes(card.alt) || ($options.collection_alts.includes("alt") && card.alt.startsWith("alt_")) || ($options.collection_alts.includes("altf") && /alt_\df/.test(card.alt)) || ($options.collection_alts.includes("promo") && (card.promo === true || ["alt","alt_2","altf","alt_2f","pf","altpf","fpf","altfpf","of","altof"].includes(card.alt) )))
-            && ($options.moves.length == 0 || $options.moves.includes((card.move || 0).toString()))
+            && ($options.moves.length == 0 || $options.moves.includes(isMemorial ? String(cardMovement(card)) : (card.move || 0).toString()))
             && ($options.min_hits.length == 0 || $options.min_hits.includes((card.hit ? card.hit[0] || 0 : 0).toString()))
             && ($options.mid_hits.length == 0 || $options.mid_hits.includes((card.hit ? card.hit[1] || 0 : 0).toString()))
             && ($options.max_hits.length == 0 || $options.max_hits.includes((card.hit ? card.hit[2] || 0 : 0).toString()))
-            && ($options.lifes.length == 0 || $options.lifes.includes((card.life || 0).toString()))
+            && ($options.lifes.length == 0 || $options.lifes.includes(isMemorial ? String(cardHealth(card)) : (card.life || 0).toString()))
             && ($options.costs.length == 0 || $options.costs.includes(card.cost.toString()))
-            && ($options.classes.length == 0 || $options.classes.some((x) => card.class.includes(x) ) || ($options.classes.includes('Герой') && ((card.class[0] || '').startsWith('Герой') || (card.class[1] || '').startsWith('Герой'))))
-            && ($options.icons.length == 0 || $options.icons.some((slug) => {
+            && cardClassMatches(card, $options.classes)
+            && (isMemorial ? matchesMemorialProperties(card, $options.icons) : !$options.icons?.length || $options.icons.some((slug) => {
               if (slug === 'uniq') return card.uniq;
               if (slug === 'nuniq') return !card.uniq;
               let [x, n] = slug.split("=")
-              return x in card.icons && (n === undefined || card.icons[x].toString() === n)
+              return x in (card.icons ?? {}) && (n === undefined || card.icons[x].toString() === n)
             }))
             // LDB
             // && (!$options.ldb || $options.ldb.length == 0 || $options.ldb.every(letter => !card.name.toUpperCase().replace('Ё','Е').includes(letter)))
@@ -159,7 +187,8 @@
 
         return filter_base_result && ($options.filterNot ? !filter_result : filter_result)
       })
-      .sort((a, b) => {
+    if (scoped) matches = result
+    else filteredSortedCards.set(result.sort((a, b) => {
         switch ($options.sortOrder) {
           case 'num': return $options.sortAsc * (a.set_id * 1000 + a.number - (b.set_id * 1000 + b.number));
           case 'color': return $options.sortAsc * (a.color * 1000 + a.set_id - (b.color * 1000 + b.set_id));
@@ -190,22 +219,23 @@
             return $options.sortAsc * (aScoreMotd - bScoreMotd)
           default: return 0;
         }
-      })
-    )
+    }))
   }
 </script>
 
 
-{#if $showStats.isOpen}
+{#if !scoped && $showStats.isOpen}
   <aside class="stats" transition:slide={{ duration: 150, easing: quintOut }} class:has_left={$filterAside.isOpen && !noSide} class:has_right={options_name === 'deckbuilding_options'} class:no_columns={noColumns}>
     <slot></slot>
   </aside>
 {/if}
 
-{#if $filterAside.isOpen && !noSide}
+{#if scoped ? showPanel : $filterAside.isOpen && !noSide}
 <aside class="left">
   <section>
+    {#if scoped}<button type="button" class="outline" on:click={() => showPanel = false}>Закрыть фильтры</button>{/if}
     <input type="search" id="search" use:shortcuts={{keyboard: true}} on:action:find={(e)=> { e.target.focus() }} on:action:close={()=> { if(!$popupStore.isOpen) options.set({...$options, searchQuery: ""}) }} class="driver-search" name="search" placeholder="Поиск..." bind:value={searchQuery} tabindex="0" />
+    {#if !scoped}
     <fieldset on:change="{handleOrderChange}" class="driver-sort">
     {#each Object.keys(orders) as val}
       {#if options_name !== 'deckbuilding_options' || val !== 'price'}
@@ -218,6 +248,7 @@
       {/if}
     {/each}
     </fieldset>
+    {/if}
     <fieldset class="driver-filter">
         <label><input type="checkbox" bind:checked={$options.featuredOnly} tabindex="0" /> Избранное</label>
         <label><input type="checkbox" bind:checked={$options.showSelected} tabindex="0" /> В наличии</label>
@@ -229,8 +260,8 @@
         {/if}
     </fieldset>
     <div class="driver-other-filter">
-    <p><button class="a force-shortcuts" use:shortcuts on:action:primary={resetFilters} tabindex="0">Сбросить фильтры</button></p>
-    {#if options_name == 'collection_options'}
+    <p><button type="button" class="a force-shortcuts" on:click={resetFilters}>Сбросить фильтры</button></p>
+    {#if scoped || options_name == 'collection_options'}
     <details bind:open={$options.details_collection}>
       <summary>В коллекции</summary>
       <fieldset on:change="{(e) => { handleFilterChange(e, 'collection_counts') }}">
@@ -252,8 +283,10 @@
     <details bind:open={$options.details_sets}>
       <summary>Сет</summary>
       <fieldset on:change="{(e) => { handleFilterChange(e, 'sets') }}">
-        {#each Object.keys(sets).reverse() as val}
-          <label><input type="checkbox" name="set_id" value="{val}" checked={$options.sets?.indexOf(val) >= 0} tabindex="0" />{sets[val]}</label>
+        {#each (rarities[2] === 'Редкая' && rarities[6] === 'Промо'
+          ? orderMemorialReleases(sets)
+          : Object.entries(sets).reverse()) as [val, name]}
+          <label><input type="checkbox" name="set_id" value="{val}" checked={$options.sets?.indexOf(val) >= 0} tabindex="0" />{name}</label>
         {/each}
        </fieldset>
     </details>
@@ -273,7 +306,7 @@
         {/each}
        </fieldset>
     </details>
-    {#if options_name == 'deckbuilding_options' || $other_options['collection_all_filters']}
+    {#if scoped || options_name == 'deckbuilding_options' || $other_options['collection_all_filters']}
     <details bind:open={$options.details_eliteness}>
       <summary>Элитность</summary>
       <fieldset on:change="{(e) => { handleFilterChange(e, 'eliteness') }}">
@@ -340,23 +373,90 @@
        </fieldset>
     </details>
     </div>
-    {#if options_name == 'deckbuilding_options' || $other_options['collection_all_filters']}
+    {#if isMemorial || scoped || options_name == 'deckbuilding_options' || $other_options['collection_all_filters']}
     <details bind:open={$options.details_icons}>
-      <summary>Свойства</summary>
+      <summary>{isMemorial ? 'Именные особенности' : 'Свойства'}</summary>
       <fieldset on:change="{(e) => { handleFilterChange(e, 'icons') }}">
-        {#each Object.keys(icons) as val}
-          <label><input type="checkbox" name="icons" value="{val}" checked={$options.icons?.indexOf(val) >= 0} tabindex="0" />{icons[val]}</label>
+        {#each propertyEntries as [val, label]}
+          <label><input type="checkbox" name="icons" value="{val}" checked={$options.icons?.indexOf(val) >= 0} tabindex="0" />{label}</label>
         {/each}
        </fieldset>
     </details>
+    {/if}
+    {#if scoped || options_name == 'deckbuilding_options' || $other_options['collection_all_filters']}
     <details bind:open={$options.details_classes}>
       <summary>Класс</summary>
       <fieldset on:change="{(e) => { handleFilterChange(e, 'classes') }}">
         {#each Object.keys(classes) as val}
-          <label><input type="checkbox" name="class" value="{val}" checked={$options.classes?.indexOf(val) >= 0} tabindex="0" />{classes[val]}</label>
+          <label><input type="checkbox" name="class" value="{val}" checked={$options.classes.includes(val) || (val === '' && $options.classes.includes(classes[val]))} tabindex="0" />{classes[val]}</label>
         {/each}
        </fieldset>
     </details>
+    {/if}
+    <details>
+      <summary>Условия по атаке</summary>
+      {#if isMemorial}
+        <fieldset on:change={(event) => handleFilterChange(event, 'attackTypes')}>
+          {#each Object.entries(attackTypes) as [id, label]}
+            <label><input type="checkbox" value={id} checked={activeAttackTypes($options).includes(id)} />{label}</label>
+          {/each}
+        </fieldset>
+      {:else}
+      <label>Вид атаки
+        <select aria-label="Вид атаки" value={$options.attackType || ($options.withDischarge ? 'discharge' : '')}
+          on:change={(event) => options.update(value => ({...value, attackType: event.currentTarget.value, withDischarge: false}))}>
+          <option value="">Не выбран</option>
+          {#each Object.entries(attackTypes) as [id, label]}
+            <option value={id}>{label}</option>
+          {/each}
+        </select>
+      </label>
+      {/if}
+      <label>Сила не менее
+        <input aria-label="Сила не менее" type="number" min="0" step="1" bind:value={$options.hitAtLeast} />
+      </label>
+      <select aria-label="Сила удара" bind:value={$options.hitStrength}>
+        <option value={0}>Слабый удар</option>
+        <option value={1}>Средний удар</option>
+        <option value={2}>Сильный удар</option>
+      </select>
+      <label>Указанная дальность не менее
+        <input aria-label="Дальность не менее" type="number" min="0" step="1" bind:value={$options.attackRange} />
+      </label>
+    </details>
+    {#if isMemorial}
+      <details>
+        <summary>Условия по защите</summary>
+        <details>
+          <summary>Защита от{#if $options.defenseTypes?.length} ({$options.defenseTypes.length}){/if}</summary>
+          {#each Object.entries(protectionGroups) as [group, entries]}
+            <fieldset on:change={(event) => handleFilterChange(event, 'defenseTypes')}>
+              <legend>{group}</legend>
+              {#each Object.entries(entries) as [id, label]}
+                <label><input type="checkbox" value={id} checked={$options.defenseTypes?.includes(id)} />{label}</label>
+              {/each}
+            </fieldset>
+          {/each}
+        </details>
+        <label>Применимость защиты
+          <select bind:value={$options.defenseApplicability} disabled={!$options.defenseTypes?.length}>
+            <option value="">Любая</option>
+            <option value="unconditional">Без условий</option>
+            <option value="conditional">С условием</option>
+          </select>
+        </label>
+        <label>Сила входящей атаки
+          <input type="number" min="0" step="1" bind:value={$options.defensePower} disabled={!$options.defenseTypes?.length} />
+        </label>
+      </details>
+      <details>
+        <summary>Оплата способности</summary>
+        <fieldset on:change={(event) => handleFilterChange(event, 'paymentTypes')}>
+          {#each Object.entries(paymentOptions) as [id, label]}
+            <label><input type="checkbox" value={id} checked={$options.paymentTypes?.includes(id)} />{label}</label>
+          {/each}
+        </fieldset>
+      </details>
     {/if}
     <details class="driver-display">
       <summary>Отображение</summary>
@@ -365,10 +465,10 @@
          <label><input type="checkbox" bind:checked={$options.showCount} tabindex="0" /> Количество</label>
          <label><input type="checkbox" bind:checked={$options.showPrice} tabindex="0" /> Цена</label>
          <label><input type="checkbox" bind:checked={$options.filterNot} tabindex="0" /> Обратный фильтр</label>
-         <label style="padding-top: 10px;">
+         {#if !scoped}<label style="padding-top: 10px;">
             Размер:
             <input type="range" min="80" max="300" step="10" bind:value={$options.cardSize} tabindex="0" />
-          </label>
+          </label>{/if}
        </fieldset>
     </details>
   </section>

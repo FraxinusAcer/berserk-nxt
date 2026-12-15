@@ -1,18 +1,68 @@
-export const {sets, sets_rotated, rarities, colors, eliteness, alternatives, user_alternatives, creature_types, collection_counts, orders, art_suffix, icons, tag_colors, tts_options } = window.electron.ipcRenderer.sendSync('get-consts');
-export const cardsStore = window.electron.ipcRenderer.sendSync('get-cards')
+import memorialElements from '../utils/memorial-elements.json'
+
+export const {sets, sets_rotated, rarities, colors, eliteness, alternatives, user_alternatives, creature_types, collection_counts, orders, art_suffix, icons, tag_colors = {}, tts_options } = window.electron.ipcRenderer.sendSync('get-consts');
+export const isMemorial = colors[3] === 'Лес' && colors[7] === 'Нейтрал' && colors[8] === 'Мультистихия'
+export const memorialDeckCover = 'back.jpg'
+// Memorial IDs describe card data. The existing icon and background classes use NXT keys.
+const memorialColorKeys = { 1: 1, 2: 2, 3: 4, 4: 8, 5: 16, 6: 64, 7: 32 }
+const rowColors = { 1: '#756027', 2: '#375773', 4: '#425c33', 8: '#496043', 16: '#55446a', 64: '#8a4729' }
+const chartColorKeys = isMemorial ? [1, 2, 4, 8, 16, 32, 64] : [1, 2, 4, 8, 16, 32]
+
+const catalog = window.electron.ipcRenderer.sendSync('get-cards')
+export const cardsStore = isMemorial ? catalog.map(card => {
+  if (Number(card.color) !== 8 || card.elements) return card
+  const elements = memorialElements[card.altto ?? card.id]
+  return elements ? { ...card, elements } : card
+}) : catalog
+
+export function cardColorMatches(card, selected) {
+  return selected.length === 0 || selected.includes(String(card.color)) ||
+    (isMemorial && Number(card.color) === 8 &&
+      (card.elements ?? []).some(element => selected.includes(String(element))))
+}
+
+function cardColorKeys(card) {
+  if (!card || card.color == null) return []
+  const color = Number(card.color)
+  if (!isMemorial) return [color]
+  const elements = color === 8 ? (card.elements ?? []) : [color]
+  return [...new Set(elements.map(element => memorialColorKeys[element]).filter(Boolean))]
+}
+
+export function cardColorClass(card) {
+  const keys = cardColorKeys(card)
+  return keys.length > 1 ? 'bg-multicolor' : `bg-${keys[0] ?? 0}`
+}
+
+export function cardColorGradient(card) {
+  const keys = cardColorKeys(card)
+  return keys.length > 1 ? `linear-gradient(90deg, ${keys.map(key => rowColors[key]).join(', ')})` : undefined
+}
 
 export const cards = cardsStore.reduce((ret, card)=> {
   ret[card.id] = card;
   return ret;
 }, {})
 
+const classlessLabel = 'Без класса'
+const isClassless = value => value === '' || value === classlessLabel
+
 export const classes = Array.from(new Set(["Герой", ...cardsStore.flatMap(card => card.class || [])]))
-  .filter(cls => cls !== "")
+  .filter(cls => !isClassless(cls))
   .sort()
   .reduce((acc, cls) => {
     acc[cls] = cls;
     return acc;
-    }, {"": "Без класса"});
+    }, {"": classlessLabel});
+
+export function cardClassMatches(card, selected) {
+  const cardClasses = card.class ?? []
+  return selected.length === 0 || selected.some(value => {
+    if (isClassless(value)) return cardClasses.every(isClassless)
+    if (value === 'Герой') return cardClasses.some(cls => cls.startsWith('Герой'))
+    return cardClasses.includes(value)
+  })
+}
 
 export const costs = Array.from(new Set(cardsStore.map(card => card.cost)))
   .sort((a,b) => a - b)
@@ -21,14 +71,30 @@ export const costs = Array.from(new Set(cardsStore.map(card => card.cost)))
     return acc;
     }, {});
 
-export const moves = Array.from(new Set(cardsStore.map(card => card.move || 0)))
+export function cardMovement(card) {
+  return isMemorial && [1, 2, 3].includes(card.type) ? null : card.move
+}
+
+export function cardHealth(card) {
+  return isMemorial && [5, 6].includes(card.type) ? null : card.life
+}
+
+export function isMemorialLimitedDeck(deck) {
+  return isMemorial && (deck?.limited === true || (deck?.tags ?? []).some(tag => tag === 'Драфт' || tag === 'Силед'))
+}
+
+export function deckSizeInRange(size, useRange = isMemorial) {
+  return size >= 30 && size <= (useRange ? 50 : 30)
+}
+
+export const moves = Array.from(new Set(cardsStore.map(card => isMemorial ? cardMovement(card) : card.move || 0).filter(value => value != null)))
   .sort((a,b) => a - b)
   .reduce((acc, move) => {
     acc[move.toString()] = move;
     return acc;
     }, {});
 
-export const lifes = Array.from(new Set(cardsStore.map(card => card.life || 0)))
+export const lifes = Array.from(new Set(cardsStore.map(card => isMemorial ? cardHealth(card) : card.life || 0).filter(value => value != null)))
   .sort((a,b) => a - b)
   .reduce((acc, life) => {
     acc[life.toString()] = life;
@@ -115,6 +181,47 @@ export function groupCards(deck_cards, sortBy = 'cost') {
       .sort((a, b) => sortDiff(a[0], b[0], sortBy, orderMap));
 }
 
+// The constructed limit applies to a printed title across issues and alternate artwork.
+export function deckCopyKey(card) {
+  return isMemorial ? card.name.trim().toLocaleLowerCase('ru') : String(card.id)
+}
+
+const memorialCopyLimits = new Map()
+if (isMemorial) {
+  for (const card of cardsStore) {
+    const key = deckCopyKey(card)
+    const rules = card.rules_text ?? ''
+    const hasSingleCopyRule = /(?:^|[.!?]\s*)не более (?:одного|одной|1)(?: копии)? в колоде/i.test(rules)
+    const hasHorde = card.horde || /(?:^|[.!?]\s*)орда(?=\s*[.!?]|$)/i.test(rules)
+    const previous = memorialCopyLimits.get(key) ?? 3
+    const limit = hasSingleCopyRule || card.copy_limit === 1 ? 1 :
+      card.copy_limit === 'unlimited' ? Infinity : hasHorde ? 5 : 3
+    memorialCopyLimits.set(key, previous === 1 || limit === 1 ? 1 : Math.max(previous, limit))
+  }
+}
+
+export function deckCopyLimit(card) {
+  if (isMemorial) return memorialCopyLimits.get(deckCopyKey(card)) ?? 3
+  return card.copy_limit === 'unlimited' ? Infinity : card.horde ? 6 : 3
+}
+
+export function exceedsDeckCopyLimit(card, count) {
+  return count > deckCopyLimit(card)
+}
+
+export function deckCopyCounts(cardLists) {
+  const counts = new Map()
+  for (const list of cardLists) {
+    for (const id of list) {
+      const card = byId(id)
+      if (!card) continue
+      const key = deckCopyKey(card)
+      counts.set(key, (counts.get(key) ?? 0) + 1)
+    }
+  }
+  return counts
+}
+
 export function totalCardCount(card_lists) {
   const cardCountMap = {};
   card_lists.forEach(list => {
@@ -138,19 +245,23 @@ export function ungroupCards(card_groups) {
 }
 
 export function collectColors(deck_cards) {
-  return [
-    ...deck_cards.reduce((ret, card_id) => {
-      if(byId(card_id)) ret.add(byId(card_id).color)
-      return ret
-    }, new Set())
-  ].sort((a, b) => a - b)
+  return [...new Set(deck_cards.flatMap(card => cardColorKeys(byId(card))))].sort((a, b) => a - b)
+}
+
+export function squadColorSurcharge(deck_cards, darkOnly = false) {
+  const elements = collectColors(deck_cards).filter(color => color !== 32)
+  if (darkOnly) return elements.length > 1 && elements.includes(memorialColorKeys[5]) ? 1 : 0
+  return Math.max(0, elements.length - 1)
 }
 
 export function countColors(deck_cards) {
-  return deck_cards.reduce((ret, card_id) => {
-      if(byId(card_id)) ret[`${byId(card_id).color}`] += 1
-      return ret
-    }, {"1": 0, "2": 0, "4": 0, "8": 0, "16": 0, "32": 0})
+  const counts = Object.fromEntries(chartColorKeys.map(color => [color, 0]))
+  for (const card of deck_cards) {
+    for (const color of cardColorKeys(byId(card))) {
+      if (color in counts) counts[color] += 1
+    }
+  }
+  return counts
 }
 
 export function statistics(cards) {

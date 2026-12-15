@@ -1,7 +1,7 @@
 <script>
   import { shortcuts } from '../../utils/shortcuts.js'
   import { featured, user_decks, toggleFeatured } from '../../stores/user_data.js'
-  import { art_suffix, tag_colors } from '../../stores/cards.js'
+  import { art_suffix, isMemorial, memorialDeckCover, tag_colors } from '../../stores/cards.js'
   // @ts-ignore
   import banURL from '../../img/banned.png'
   // @ts-ignore
@@ -111,7 +111,9 @@
       {#each new Array(copies) as _copy, index}
       <div class:count_copies={countCopies ? (copies - index) > card.user_total_count : false}>
         <img
-          src={`${resoucesPath}/cards/${card.set_id}/${card.number}${art_suffix[card.alt] !== undefined ? art_suffix[card.alt] : card.alt}.${card.fmt || "jpg"}`}
+          src={isDeck && isMemorial
+            ? `${resoucesPath}/cards/${memorialDeckCover}`
+            : `${resoucesPath}/cards/${card.set_id}/${card.number}${art_suffix[card.alt] ?? card.alt}.${card.fmt || "jpg"}`}
           alt={card.number}
           loading="lazy"
           width="992"

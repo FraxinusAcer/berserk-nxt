@@ -10,10 +10,11 @@
   import { shortcuts } from '../utils/shortcuts.js';
   import { get_karapet_score } from '../utils/draft.js';
   import { takeScreenshot } from '../utils/ux.js';
+  import { evaluateMemorialSquad, squadEntries } from '../utils/memorial-squad.mjs';
 
   import { option_set, user_decks, settings, settings_loaded } from '../stores/user_data.js';
   import { deal_driver } from '../stores/help.js';
-  import { byId, groupCards, statistics } from '../stores/cards.js';
+  import { byId, groupCards, statistics, collectColors, squadColorSurcharge, cardColorClass, cardColorGradient, exceedsDeckCopyLimit, deckCopyKey, deckCopyCounts, isMemorial, isMemorialLimitedDeck } from '../stores/cards.js';
 
   import Card from './includes/Card.svelte'
   import Popup from './includes/Popup.svelte'
@@ -23,6 +24,8 @@
   let other_options = option_set['other_options']
 
   let show_other = false
+  $: deckSide = groupCards($user_decks['decks'][deck_id]?.side ?? [], order).filter(([card]) => card)
+  $: sideIds = deckSide.map(([card]) => card.id)
   let deck_id, deckName
 
   $: {
@@ -79,7 +82,7 @@
     options.update(($options) => {
       const deck = shuffleArray([...$user_decks['decks'][index].cards.filter((card_id) => byId(card_id) )])
       const deal = deck.splice(0, 15)
-      return {...$options, deck_id: deck_id, deal: deal, deck: deck, mulligan: 0, field: new Array(15).fill(null)}
+      return {...$options, deck_id: deck_id, deal: deal, deck: deck, mulligan: 0, field: new Array(15).fill(null), squadOrder: []}
     })
     console.profileEnd()
   }
@@ -90,7 +93,7 @@
     options.update(($options) => {
       const deck = shuffleArray([...$user_decks['decks'][deck_id].cards])
       const deal = deck.splice(0, 15)
-      return {...$options, deal: deal, deck: deck, mulligan: $options.mulligan + 1, field: new Array(15).fill(null)}
+      return {...$options, deal: deal, deck: deck, mulligan: $options.mulligan + 1, field: new Array(15).fill(null), squadOrder: []}
     })
   }
 
@@ -101,50 +104,45 @@
     });
   }
 
-  function dealCardClick(card_id) {
-    options.update(($options) => {
-      const rem = $options.deal.lastIndexOf(card_id);
-      const to = $options.field.indexOf(null)
-      if(to === -1) return $options;
-      $options.deal = $options.deal.filter((_, index) => { return index !== rem } );
-      $options.field[to] = card_id;
-      return {...$options, deal: $options.deal, field: $options.field}
+  function addToField(card_id, zone) {
+    options.update(state => {
+      const index = state[zone].lastIndexOf(card_id)
+      const slot = state.field.indexOf(null)
+      if (slot === -1 || index === -1) return state
+
+      const field = [...state.field]
+      field[slot] = card_id
+      const squadOrder = [...squadEntries(state.field, state.squadOrder), { id: card_id, slot, zone }]
+      return { ...state, [zone]: state[zone].filter((_, i) => i !== index), field, squadOrder }
     })
+  }
+
+  function dealCardClick(card_id) {
+    addToField(card_id, 'deal')
   }
 
   function otherCardClick(card_id) {
-    options.update(($options) => {
-      const rem = $options.deck.lastIndexOf(card_id);
-      const to = $options.field.indexOf(null)
-      if(to === -1) return $options;
-      $options.deck = $options.deck.filter((_, index) => { return index !== rem } );
-      $options.field[to] = card_id;
-      return {...$options, deck: $options.deck, field: $options.field}
-    })
+    addToField(card_id, 'deck')
   }
 
   function fieldCardClick(index) {
-    options.update(($options) => {
-      $options.deal.push($options.field[index])
-      $options.field[index] = null;
-      field_meta[index] = {};
-      return {...$options, deal: $options.deal, field: $options.field}
+    options.update(state => {
+      const cardId = state.field[index]
+      if (!cardId) return state
+      const order = squadEntries(state.field, state.squadOrder)
+      const zone = order.find(entry => entry.slot === index)?.zone === 'deck' ? 'deck' : 'deal'
+      const field = [...state.field]
+      field[index] = null
+      field_meta[index] = {}
+      return { ...state, [zone]: [...state[zone], cardId], field, squadOrder: order.filter(entry => entry.slot !== index) }
     })
-  }
-
-  function collectColors(deck_cards) {
-    return [...deck_cards.reduce((ret, card_id) => {
-      ret.add(byId(card_id)?.color);
-      return ret;
-    }, new Set())].sort((a, b) => a - b);
   }
 
   function crystals(deck_cards, isFirstPlayer) {
     let goldCrystals = isFirstPlayer ? 24 : 25;
     let silverCrystals = isFirstPlayer ? 22 : 23;
     goldCrystals -= $options.mulligan;
-    const uniqueColors = collectColors(deck_cards).filter(color => color !== 32).length;
-    if (uniqueColors > 1) goldCrystals -= (uniqueColors - 1);
+    goldCrystals -= squadColorSurcharge(deck_cards);
 
     byId(deck_cards).sort((a, b) => b.elite - a.elite).forEach(card => {
         if (!card) return
@@ -174,22 +172,33 @@
     return [goldCrystals, silverCrystals];
   }
 
-  function checkLegality(field) {
-    const cardCounts = {};
+  $: savedDeck = $user_decks['decks'][deck_id]
+  $: copyCounts = deckCopyCounts([savedDeck?.cards ?? [], savedDeck?.side ?? []])
+  $: limitedDeck = isMemorialLimitedDeck(savedDeck)
+
+  function checkLegality(field, firstSquad, secondSquad) {
+    const cardCounts = new Map();
     const results = [];
     let flyCost = 0
     let land = 0
-    byId(field).forEach(card => {
+    byId(field).forEach((card, index) => {
       if (!card) return results.push([null, true]);
-      if (!cardCounts[card.id]) cardCounts[card.id] = { count: 0, uniq: card.uniq, horde: card.horde };
-      cardCounts[card.id].count += 1;
+      const key = deckCopyKey(card)
+      const group = cardCounts.get(key) ?? { count: 0, uniq: false }
+      group.count += 1
+      group.uniq ||= card.uniq
+      cardCounts.set(key, group)
       if(card.type === 1) flyCost += card.cost;
       if(card.type === 5) land += 1;
       let legal = true;
-      if (cardCounts[card.id].uniq && cardCounts[card.id].count > 1) legal = false;
-      else if (!cardCounts[card.id].horde && cardCounts[card.id].count > 3) legal = false;
-      else if (cardCounts[card.id].horde && cardCounts[card.id].count > 6) legal = false;
-      else if (flyCost > 15 && card.type === 1) legal = false;
+      if (group.uniq && group.count > 1) legal = false;
+      else if (!isMemorial && exceedsDeckCopyLimit(card, group.count)) legal = false;
+      else if (firstSquad && secondSquad) {
+        const first = firstSquad.bySlot.get(index)
+        const second = secondSquad.bySlot.get(index)
+        if ((first?.overFlight && second?.overFlight) || (first?.overBudget && second?.overBudget) ||
+            (first?.overLand && second?.overLand)) legal = false
+      } else if (flyCost > 15 && card.type === 1) legal = false;
       else if (land > 1 && card.type === 5) legal = false;
       if (card.ban) legal = false;
       return results.push([card.id, legal]);
@@ -199,16 +208,21 @@
   }
 
   function swapItems(drag_index, index) {
-    options.update(($options) => {
-      let new_own_cards = $options['field']
-      if(index >= new_own_cards.length) return $options;
-      const dragged = new_own_cards[drag_index];
-      new_own_cards[drag_index] = new_own_cards[index];
-      new_own_cards[index] = dragged;
-      const dmeta = field_meta[drag_index];
-      field_meta[drag_index] = field_meta[index];
-      field_meta[index] = dmeta;
-      return {...$options, field: new_own_cards}
+    options.update(state => {
+      if (index >= state.field.length || drag_index >= state.field.length) return state
+      const field = [...state.field]
+      const dragged = field[drag_index]
+      field[drag_index] = field[index]
+      field[index] = dragged
+      const squadOrder = squadEntries(state.field, state.squadOrder).map(entry => {
+        if (entry.slot === drag_index) return { ...entry, slot: index }
+        if (entry.slot === index) return { ...entry, slot: drag_index }
+        return entry
+      })
+      const dmeta = field_meta[drag_index]
+      field_meta[drag_index] = field_meta[index]
+      field_meta[index] = dmeta
+      return { ...state, field, squadOrder }
     })
   }
 </script>
@@ -218,8 +232,11 @@
   {@const grouppedCards = groupCards($options.deal, order)}
   {@const grouppedDeck = groupCards($options.deck, order)}
   {@const on_field_cards = $options.field.filter((x) => x)}
-  {@const [gold1, silver1] = crystals(on_field_cards, true)}
-  {@const [gold2, silver2] = crystals(on_field_cards, false)}
+  {@const entries = squadEntries($options.field, $options.squadOrder)}
+  {@const firstSquad = isMemorial ? evaluateMemorialSquad(entries, byId, squadColorSurcharge, true, $options.mulligan) : null}
+  {@const secondSquad = isMemorial ? evaluateMemorialSquad(entries, byId, squadColorSurcharge, false, $options.mulligan) : null}
+  {@const [gold1, silver1] = firstSquad ? [firstSquad.gold, firstSquad.silver] : crystals(on_field_cards, true)}
+  {@const [gold2, silver2] = secondSquad ? [secondSquad.gold, secondSquad.silver] : crystals(on_field_cards, false)}
 
   {#if $showStats.isOpen}
   {@const { tcount, elite, uniq, lc, life, mc, move, ac, atk, icons } = statistics(byId(on_field_cards))}
@@ -288,12 +305,12 @@
       <div class="decklist" class:tighter={grouppedCards.length > 21} class:tightest={grouppedCards.length > 25} use:shortcuts={{keyboard: true}} on:action:close={() => { if(!$popupStore.isOpen) { navigate('/app/decks') } } }>
          {#each grouppedCards as [card, count]}
            {#if card}
-           <div class={`card_line bg-${card.color} rarity-${card.rarity}`} use:shortcuts
+           <div class={`card_line ${cardColorClass(card)} rarity-${card.rarity}`} use:shortcuts
                 on:action:preview={() => togglePopup(card, grouppedCards.map(group => group[0].id))} on:action:primary={()=> { dealCardClick(card.id) }}>
               <span class="count">
-                {#if count > 1}x<b style={(!card.horde && count > 3) || (card.horde && count > 6) ? "color: #D93526" : "color: #E0E3E7"}>{count}</b>{/if}
+                {#if count > 1}x<b style={!limitedDeck && exceedsDeckCopyLimit(card, copyCounts.get(deckCopyKey(card))) ? "color: #D93526" : "color: #E0E3E7"}>{count}</b>{/if}
               </span>
-              <span class="card_name" style={card.ban ? "text-decoration: line-through" : ""}>{card.name}</span>
+              <span class="card_name" style:background-image={cardColorGradient(card)} style:text-decoration={card.ban ? "line-through" : undefined}>{card.name}</span>
               <span class="cost" class:elite={card.elite} class:uniq={card.uniq}>
                 {card.cost}
               </span>
@@ -304,12 +321,12 @@
         {#if show_other}
           {#each grouppedDeck as [card, count]}
              {#if card}
-             <div class={`card_line bg-${card.color} rarity-${card.rarity}`} use:shortcuts
+             <div class={`card_line ${cardColorClass(card)} rarity-${card.rarity}`} use:shortcuts
                   on:action:preview={() => togglePopup(card, grouppedDeck.map(group => group[0].id))} on:action:primary={()=> { otherCardClick(card.id) }}>
                 <span class="count">
-                  {#if count > 1}x<b style={(!card.horde && count > 3) || (card.horde && count > 6) ? "color: #D93526" : "color: #E0E3E7"}>{count}</b>{/if}
+                  {#if count > 1}x<b style={!limitedDeck && exceedsDeckCopyLimit(card, copyCounts.get(deckCopyKey(card))) ? "color: #D93526" : "color: #E0E3E7"}>{count}</b>{/if}
                 </span>
-                <span class="card_name" style={card.ban ? "text-decoration: line-through" : ""}>{card.name}</span>
+                <span class="card_name" style:background-image={cardColorGradient(card)} style:text-decoration={card.ban ? "line-through" : undefined}>{card.name}</span>
                 <span class="cost" class:elite={card.elite} class:uniq={card.uniq}>
                   {card.cost}
                 </span>
@@ -319,6 +336,18 @@
          {/if}
       </div>
 
+      <details open={deckSide.length > 0}>
+        <summary>Сайд ({$user_decks['decks'][deck_id]?.side?.length ?? 0})</summary>
+        {#each deckSide as [card, copies]}
+          <div class="card_line" data-cardid={card.id}>
+            <span class="count">{copies > 1 ? `×${copies}` : ''}</span>
+            <button type="button" class="a card_name" on:click={() => togglePopup(card, sideIds)}>{card.name}</button>
+          </div>
+        {:else}
+          <p>Сайд пуст.</p>
+        {/each}
+      </details>
+
       <button style="width: 100%;" class="outline low-profile-hidden" use:shortcuts on:action:primary={() => { navigate('/app/deckbuilder'); }}>Редактор колоды</button>
 
       <div style="display: flex; justify-content: space-between; width: 100%; margin-top: 10px;">
@@ -326,7 +355,7 @@
         <button class="outline" style="padding: 5px; height: 45px;  margin-left: 10px;" on:click={() => { togglePopup($user_decks['decks'][deck_id], null, 'deck') }}>
           <svg width="32" height="32" viewBox="0 0 24 24" fill="none"><path fill-rule="evenodd" clip-rule="evenodd" d="M11.2383 2.79888C10.6243 2.88003 9.86602 3.0542 8.7874 3.30311L7.55922 3.58654C6.6482 3.79677 6.02082 3.94252 5.54162 4.10698C5.07899 4.26576 4.81727 4.42228 4.61978 4.61978C4.42228 4.81727 4.26576 5.07899 4.10698 5.54162C3.94252 6.02082 3.79677 6.6482 3.58654 7.55922L3.30311 8.7874C3.0542 9.86602 2.88003 10.6243 2.79888 11.2383C2.71982 11.8365 2.73805 12.2413 2.84358 12.6092C2.94911 12.9772 3.14817 13.3301 3.53226 13.7954C3.92651 14.2731 4.47607 14.8238 5.25882 15.6066L7.08845 17.4362C8.44794 18.7957 9.41533 19.7608 10.247 20.3954C11.0614 21.0167 11.6569 21.25 12.2623 21.25C12.8678 21.25 13.4633 21.0167 14.2776 20.3954C15.1093 19.7608 16.0767 18.7957 17.4362 17.4362C18.7957 16.0767 19.7608 15.1093 20.3954 14.2776C21.0167 13.4633 21.25 12.8678 21.25 12.2623C21.25 11.6569 21.0167 11.0614 20.3954 10.247C19.7608 9.41533 18.7957 8.44794 17.4362 7.08845L15.6066 5.25882C14.8238 4.47607 14.2731 3.92651 13.7954 3.53226C13.3301 3.14817 12.9772 2.94911 12.6092 2.84358C12.2413 2.73805 11.8365 2.71982 11.2383 2.79888ZM11.0418 1.31181C11.7591 1.21701 12.3881 1.21969 13.0227 1.4017C13.6574 1.58372 14.1922 1.91482 14.7502 2.37538C15.2897 2.82061 15.8905 3.4214 16.641 4.17197L18.5368 6.06774C19.8474 7.37835 20.8851 8.41598 21.5879 9.33714C22.311 10.2849 22.75 11.197 22.75 12.2623C22.75 13.3276 22.311 14.2397 21.5879 15.1875C20.8851 16.1087 19.8474 17.1463 18.5368 18.4569L18.4569 18.5368C17.1463 19.8474 16.1087 20.8851 15.1875 21.5879C14.2397 22.311 13.3276 22.75 12.2623 22.75C11.197 22.75 10.2849 22.311 9.33714 21.5879C8.41598 20.8851 7.37833 19.8474 6.06771 18.5368L4.17196 16.641C3.4214 15.8905 2.82061 15.2897 2.37538 14.7502C1.91482 14.1922 1.58372 13.6574 1.4017 13.0227C1.21969 12.3881 1.21701 11.7591 1.31181 11.0418C1.40345 10.3484 1.59451 9.52048 1.83319 8.48622L2.13385 7.18334C2.33302 6.32023 2.49543 5.61639 2.68821 5.05469C2.88955 4.46806 3.14313 3.9751 3.55912 3.55912C3.9751 3.14313 4.46806 2.88955 5.05469 2.68821C5.61639 2.49543 6.32023 2.33302 7.18335 2.13385L8.48622 1.83319C9.52047 1.59451 10.3484 1.40345 11.0418 1.31181ZM9.49094 7.99514C9.00278 7.50699 8.21133 7.50699 7.72317 7.99514C7.23502 8.4833 7.23502 9.27476 7.72317 9.76291C8.21133 10.2511 9.00278 10.2511 9.49094 9.76291C9.97909 9.27476 9.97909 8.4833 9.49094 7.99514ZM6.66251 6.93448C7.73645 5.86054 9.47766 5.86054 10.5516 6.93448C11.6255 8.00843 11.6255 9.74963 10.5516 10.8236C9.47766 11.8975 7.73645 11.8975 6.66251 10.8236C5.58857 9.74963 5.58857 8.00843 6.66251 6.93448ZM19.0511 10.9902C19.344 11.2831 19.344 11.7579 19.0511 12.0508L12.0721 19.0301C11.7792 19.323 11.3043 19.323 11.0114 19.0301C10.7185 18.7372 10.7185 18.2623 11.0114 17.9694L17.9904 10.9902C18.2833 10.6973 18.7582 10.6973 19.0511 10.9902Z" fill="#ffffff"/></svg>
         </button>
-        <button class="outline" style="padding: 5px; height: 45px;  margin-left: 10px;" on:click={() => { window.electron.ipcRenderer.send('save-deck', byId($user_decks['decks'][deck_id].cards), $user_decks['decks'][deck_id].name, 'tts'); }}>
+        <button class="outline" style="padding: 5px; height: 45px;  margin-left: 10px;" on:click={() => { window.electron.ipcRenderer.send('save-deck', byId($user_decks['decks'][deck_id].cards), deckName, 'tts', $user_decks['decks'][deck_id].tags?.find(tag => tag === 'Драфт' || tag === 'Силед') || 'Констрактед', null, null, byId($user_decks['decks'][deck_id].side ?? [])); }}>
           <svg width="32" height="32" viewBox="0 0 50.8 50.8" style="fill: none;" xml:space="preserve"><path d="M5.821 24.871h39.158v20.108H5.821z" style="fill:none;stroke:#ffffff;stroke-width:3.175;stroke-linecap:round;stroke-linejoin:round;stroke-dasharray:none;stroke-opacity:1"/><path d="M14.949 5.82h20.902M8.864 18.52h33.072m-30.03-6.35h26.988" style="fill:#000000;stroke:#ffffff;stroke-width:3.175;stroke-linecap:round;stroke-dasharray:none;stroke-opacity:1"/></svg>
         </button>
         <button class="outline" style="padding: 5px; height: 45px;  margin-left: 10px;" on:click={(e) => { takeScreenshot('.content .field', deckName, null, [], " (отряд)", e.shiftKey, $other_options['screenshot_size']) }}>
@@ -339,7 +368,7 @@
   <section class="content">
     {#key $options.field}
     <section class="card-grid field driver-field">
-      {#each checkLegality($options.field) as [card_id, legal], index (index)}
+      {#each checkLegality($options.field, firstSquad, secondSquad) as [card_id, legal], index (index)}
           <div use:sortable={{update: swapItems, swap: true }} data-index={index}>
             {#if card_id}
             <Card card={byId(card_id)}
@@ -382,8 +411,92 @@
         <h4><span>{byId(on_field_cards).filter((x) => x).reduce((acc, card) => { return acc + get_karapet_score(card.set_id, card.number) / 10 * card.cost}, 0).toFixed(1)}</span></h4>
       </div>
     {/key}
+    {#if firstSquad && secondSquad}
+      <div class="squad-flights" aria-live="polite">
+        {#each [firstSquad, secondSquad] as squad, index}
+          <span class:flight-over={squad.flyingCost > squad.flyingLimit}>
+            Летающие ({index === 0 ? 'I' : 'II'}): {squad.flyingCost} / {squad.flyingLimit}
+            {#if squad.flyingCost > squad.flyingLimit}
+              · превышение на {squad.flyingCost - squad.flyingLimit}
+            {/if}
+          </span>
+        {/each}
+      </div>
+      {#if entries.length}
+        <details class="squad-warnings">
+          <summary>Расчёт стоимости</summary>
+          {#each [firstSquad, secondSquad] as squad, index}
+            <p><strong>{index === 0 ? 'Первый игрок' : 'Второй игрок'}</strong></p>
+            <ol>
+              {#each Array.from(squad.bySlot.values()) as purchase}
+                {@const alreadyShownGold = (purchase.guardDragons?.length ?? 0) + purchase.guardRecruitmentGold}
+                <li>
+                  {purchase.card.name} — {purchase.paidGold} зол., {purchase.paidSilver} сер.
+                  {#if purchase.discounts.length}
+                    ({purchase.discounts.map(discount => discount.source + ' −' + discount.amount).join(', ')})
+                  {/if}
+                  {#if purchase.guardDragons !== null}
+                    {#if purchase.guardDragons.length}
+                      · «Золотой октябрь»: +{purchase.gainedGold} зол. ({purchase.guardDragons.join(', ')})
+                    {:else}
+                      · «Золотой октябрь»: при наборе в отряде ещё не было других драконов
+                    {/if}
+                  {/if}
+                  {#if purchase.guardRecruitmentGold}
+                    · Страж сокровищ: +{purchase.guardRecruitmentGold} зол. за набор дракона
+                  {/if}
+                  {#if purchase.gainedGold > alreadyShownGold}
+                    · получено +{purchase.gainedGold - alreadyShownGold} зол.
+                  {/if}
+                  {#if purchase.gainedSilver} · получено +{purchase.gainedSilver} сер.{/if}
+                  {#each purchase.refunds as refund}
+                    · возврат за «{refund.card.name}»:
+                    {#if refund.gold}{refund.gold} зол.{/if}
+                    {#if refund.silver}{refund.silver} сер.{/if}
+                  {/each}
+                  {#if purchase.elementSurcharge > 0}
+                    · доплата за стихии: {purchase.elementSurcharge} зол.
+                  {:else if purchase.elementSurcharge < 0}
+                    · возврат штрафа за стихии: {Math.abs(purchase.elementSurcharge)} зол.
+                  {/if}
+                  {#if purchase.overBudget} · не хватало кристаллов{/if}
+                  {#if purchase.overFlight} · превышен лимит летающих на момент набора{/if}
+                  {#if purchase.overLand} · превышен лимит местностей{/if}
+                </li>
+              {/each}
+            </ol>
+          {/each}
+        </details>
+      {/if}
+      {#if firstSquad.warnings.length || secondSquad.warnings.length}
+        <details class="squad-warnings">
+          <summary>Особенности для ручной проверки</summary>
+          <ul>
+            {#each [...new Set([...firstSquad.warnings, ...secondSquad.warnings])] as warning}
+              <li>{warning}</li>
+            {/each}
+          </ul>
+        </details>
+      {/if}
+    {/if}
 
   </section>
 {/if}
 
 <Popup type="deck" />
+
+<style>
+  .squad-flights {
+    display: flex;
+    flex-wrap: wrap;
+    gap: 0.25rem 1rem;
+    margin: 0.5rem 0;
+  }
+  .flight-over {
+    color: #ff7373;
+    font-weight: 600;
+  }
+  .squad-warnings {
+    margin-top: 0.5rem;
+  }
+</style>

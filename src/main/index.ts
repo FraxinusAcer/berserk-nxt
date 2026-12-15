@@ -11,6 +11,8 @@ import fs from 'fs-extra'
 import axios from 'axios'
 import { SafeStore } from './safe-store'
 
+const appTitle = 'ККИ Берсерк Memorial'
+
 const resources_path = is.dev ? join(__dirname, '../../resources') : join(process.resourcesPath, 'app.asar.unpacked', 'resources')
 let card_data = JSON.parse(fs.readFileSync(join(resources_path, 'data.json'), 'utf8'))
 const card_const = JSON.parse(fs.readFileSync(join(resources_path, 'const.json'), 'utf8'))
@@ -96,8 +98,11 @@ stores.featured = new SafeStore<any>({
   serialize: is.dev ? (value) => JSON.stringify(value, null, ' ') : JSON.stringify
 })
 
+const memorialDeckStoreName = 'user_decks_memorial'
+const memorialDeckFile = `${memorialDeckStoreName}.json`
+
 stores.decks = new SafeStore<any>({
-  name: 'user_decks',
+  name: memorialDeckStoreName,
   rootKey: 'decks',
   cwd: settings_path ? settings_path : undefined,
   defaults: { decks: { decks: [] } },
@@ -184,6 +189,7 @@ function deepMerge(target: any, source: any): any {
 
 function createWindow(): void {
   mainWindow = new BrowserWindow({
+    title: appTitle,
     width: 1400,
     height: 1000,
     show: false,
@@ -358,8 +364,8 @@ app.whenReady().then(async () => {
     }
   })
 
-  ipcMain.on('save-draft', (event, _, draft, name) => {
-    event.returnValue = exportDraft(draft, name)
+  ipcMain.on('save-draft', (_event, _, draft, name) => {
+    void exportDraft(draft, name)
   })
 
   ipcMain.on('load-draft', (event) => {
@@ -470,7 +476,7 @@ submenuTemplate.push({ label: 'Выход', role: 'quit' })
 
 export const menuTemplate : MenuItemConstructorOptions[] = [];
 menuTemplate.push({
-  label: app.getName(),
+  label: appTitle,
   submenu: submenuTemplate
 })
 if (process.platform === 'darwin') {
@@ -777,7 +783,8 @@ function exportDeckTTS(deck, name, deck_type = 'Констрактед', full_de
     ]
   }).then(async (file) => {
     if (!file.canceled) {
-      const content = await writeTTS(deck, card_const['tts_options'], deck_type, full_deck, sign_key, side);
+      const ttsOptions = { sets: card_const.sets, creature_types: card_const.creature_types, ...card_const.tts_options };
+      const content = await writeTTS(deck, ttsOptions, deck_type, full_deck, sign_key, side);
       if(file.filePath) {
         fs.writeFileSync(file.filePath.toString(), content, 'utf-8');
         fs.copyFileSync(join(resources_path, 'back.png'), file.filePath.replace(/\.json$/, '.png'));
@@ -801,8 +808,8 @@ function selectFolder() {
         const dest = result.filePaths[0]
         if(!fs.existsSync(join(dest, 'user_cards.json')))
           fs.copyFileSync(stores.cards.path, join(dest, 'user_cards.json'))
-        if(!fs.existsSync(join(dest, 'user_decks.json')))
-          fs.copyFileSync(stores.decks.path, join(dest, 'user_decks.json'))
+        if(!fs.existsSync(join(dest, memorialDeckFile)))
+          fs.copyFileSync(stores.decks.path, join(dest, memorialDeckFile))
         if(!fs.existsSync(join(dest, 'featured.json')))
           fs.copyFileSync(stores.featured.path, join(dest, 'featured.json'))
 

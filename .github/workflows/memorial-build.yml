@@ -1,0 +1,61 @@
+name: Build Memorial installers
+
+on:
+  push:
+    branches:
+      - release/7.1.6
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  installer:
+    name: ${{ matrix.platform }}
+    runs-on: ${{ matrix.runner }}
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - platform: macos-arm64
+            runner: macos-15
+            flags: --mac dmg --arm64
+            type: dmg
+          - platform: macos-x64
+            runner: macos-15-intel
+            flags: --mac dmg --x64
+            type: dmg
+          - platform: windows-x64
+            runner: windows-2025
+            flags: --win nsis --x64
+            type: exe
+          - platform: linux-x64
+            runner: ubuntu-24.04
+            flags: --linux AppImage --x64
+            type: AppImage
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+          cache: npm
+      - run: npm ci
+      - run: npm run build
+      - run: npx --no-install electron-builder ${{ matrix.flags }} --publish never
+      - name: Checksum
+        shell: bash
+        run: |
+          cd dist
+          if command -v sha256sum >/dev/null; then
+            sha256sum *.${{ matrix.type }} > SHA256SUMS.txt
+          else
+            shasum -a 256 *.${{ matrix.type }} > SHA256SUMS.txt
+          fi
+      - uses: actions/upload-artifact@v4
+        with:
+          name: Berserk-Memorial-${{ matrix.platform }}
+          path: |
+            dist/*.${{ matrix.type }}
+            dist/SHA256SUMS.txt
+          if-no-files-found: error
+          compression-level: 0
