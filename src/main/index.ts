@@ -10,8 +10,21 @@ import { DraftRecommender } from './predictors.js'
 import fs from 'fs-extra'
 import axios from 'axios'
 import { SafeStore } from './safe-store'
+import { memorialDataDirectory, memorialDeckFile, memorialDeckStoreName, migrateMemorialDecks } from './memorial-profile'
 
 const appTitle = 'ККИ Берсерк Memorial'
+const appId = 'com.berserk.memorial'
+const scheme = 'berserkmemorial'
+const appData = app.getPath('appData')
+const previousProfile = app.getPath('userData')
+const profilePath = memorialDataDirectory(appData)
+fs.ensureDirSync(profilePath)
+app.setPath('userData', profilePath)
+
+if (!app.requestSingleInstanceLock()) {
+  console.log('Second instance')
+  app.exit(0)
+}
 
 const resources_path = is.dev ? join(__dirname, '../../resources') : join(process.resourcesPath, 'app.asar.unpacked', 'resources')
 let card_data = JSON.parse(fs.readFileSync(join(resources_path, 'data.json'), 'utf8'))
@@ -78,14 +91,17 @@ const stores = {
 } as any
 
 const settings_obj = stores.settings.get() || {}
-const settings_path: string | undefined = settings_obj.settings_path
+const customPath: string | undefined = settings_obj.settings_path
+const settings_path = customPath ? memorialDataDirectory(customPath) : profilePath
+fs.ensureDirSync(settings_path)
+migrateMemorialDecks(settings_path, appData, previousProfile, customPath)
 let testing_mode = false
 
 // 2) остальные сторы — уже с cwd из настроек (если задан)
 stores.cards = new SafeStore<any>({
   name: 'user_cards',
   rootKey: 'cards',
-  cwd: settings_path ? settings_path : undefined,
+  cwd: settings_path,
   defaults: { cards: {} },
   serialize: is.dev ? (value) => JSON.stringify(value, null, ' ') : JSON.stringify
 })
@@ -93,18 +109,15 @@ stores.cards = new SafeStore<any>({
 stores.featured = new SafeStore<any>({
   name: 'featured',
   rootKey: 'featured',
-  cwd: settings_path ? settings_path : undefined,
+  cwd: settings_path,
   defaults: { featured: {"": []} },
   serialize: is.dev ? (value) => JSON.stringify(value, null, ' ') : JSON.stringify
 })
 
-const memorialDeckStoreName = 'user_decks_memorial'
-const memorialDeckFile = `${memorialDeckStoreName}.json`
-
 stores.decks = new SafeStore<any>({
   name: memorialDeckStoreName,
   rootKey: 'decks',
-  cwd: settings_path ? settings_path : undefined,
+  cwd: settings_path,
   defaults: { decks: { decks: [] } },
   serialize: is.dev ? (value) => JSON.stringify(value, null, ' ') : JSON.stringify,
   migrations: {
@@ -139,7 +152,7 @@ stores.decks = new SafeStore<any>({
 })
 
 // Архивация json’ов рядом с settings
-createArchive(settings_path || dirname(stores.settings.path))
+createArchive(settings_path)
 
 // Рассылка изменений (аналог старых watcher’ов, но безопасно)
 stores.cards.onChange((val: any) => {
@@ -226,7 +239,6 @@ function createWindow(): void {
 }
 
 function registerProtocol() {
-  const scheme = 'berserknxt'
   if (!is.dev) {
     app.setAsDefaultProtocolClient(scheme)
     return
@@ -245,26 +257,19 @@ if (process.platform === 'darwin') {
   app.on('will-finish-launching', () => {
     app.on('open-url', (event, url) => {
       event.preventDefault()
-      handleDeepLink(url)
+      if (url.startsWith(`${scheme}://`)) handleDeepLink(url)
     })
   })
 }
 
-const gotLock = app.requestSingleInstanceLock()
-
-if (!gotLock) {
-  console.log("Second instance")
-  if(!is.dev) app.quit()
-} else {
-  app.on('second-instance', (_event, argv) => {
-    const urlArg = argv.find(a => typeof a === 'string' && a.startsWith('berserknxt://'))
-    if (urlArg) handleDeepLink(urlArg)
-  })
-}
+app.on('second-instance', (_event, argv) => {
+  const urlArg = argv.find(a => a.startsWith(`${scheme}://`))
+  if (urlArg) handleDeepLink(urlArg)
+})
 
 app.whenReady().then(async () => {
   // Важно: AppUserModelID должен совпадать с build.appId (electron-builder)
-  electronApp.setAppUserModelId('ru.berserknxt.app')
+  electronApp.setAppUserModelId(appId)
   registerProtocol()
 
   optimizer;
@@ -421,8 +426,8 @@ app.whenReady().then(async () => {
     pendingDeepLink = null
   })
 
-  if (process.platform === 'win32') {
-    const urlArg = process.argv.find(a => typeof a === 'string' && a.startsWith('berserknxt://'))
+  if (process.platform !== 'darwin') {
+    const urlArg = process.argv.find(a => a.startsWith(`${scheme}://`))
     if (urlArg) pendingDeepLink = urlArg
   }
 
@@ -460,7 +465,7 @@ let submenuTemplate : MenuItemConstructorOptions[] = [
   { label: 'Открыть DevTools', role: 'toggleDevTools' },
   { type: 'separator' },
   { label: 'Указать путь к настройкам', click: selectFolder },
-  { label: 'Посмотреть резервные копии', click: () => { shell.openPath(settings_path || dirname(stores.settings.path))} },
+  { label: 'Посмотреть резервные копии', click: () => { shell.openPath(settings_path) } },
   { label: 'Сбросить настройки', click: resetSettings },
 ]
 
@@ -805,7 +810,9 @@ function selectFolder() {
       console.log('Выбор папки отменён пользователем.');
     } else {
       try {
-        const dest = result.filePaths[0]
+        const selected = result.filePaths[0]
+        const dest = memorialDataDirectory(selected)
+        fs.ensureDirSync(dest)
         if(!fs.existsSync(join(dest, 'user_cards.json')))
           fs.copyFileSync(stores.cards.path, join(dest, 'user_cards.json'))
         if(!fs.existsSync(join(dest, memorialDeckFile)))
@@ -815,7 +822,7 @@ function selectFolder() {
 
         await stores.settings.updateQueued((cur: any) => {
           const next = { ...(cur || {}) }
-          next.settings_path = dest
+          next.settings_path = selected
           return next
         })
         console.log('Выбранная папка:', dest);

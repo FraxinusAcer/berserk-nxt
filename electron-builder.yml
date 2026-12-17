@@ -1,4 +1,4 @@
-appId: com.berserk.nxt
+appId: com.berserk.memorial
 productName: ККИ Берсерк Memorial
 electronLanguages:
   - en-US
@@ -25,7 +25,7 @@ extraResources:
     to: "app.asar.unpacked/resources/cards"
 #afterPack: "after-pack.js"
 win:
-  executableName: berserk-nxt
+  executableName: berserk-memorial
   icon: ./build/icon.ico
   artifactName: berserk-nxt-win-${version}-${arch}.${ext}
   target: ['nsis']
@@ -65,9 +65,9 @@ linux:
   desktop:
     Encoding: UTF-8
 protocols:
-  name: Berserk Nxt Protocol
+  name: Berserk Memorial Protocol
   schemes:
-    - berserknxt
+    - berserkmemorial
 appImage:
   artifactName: berserk-nxt-lin-${version}-${arch}.${ext}
 snap:
